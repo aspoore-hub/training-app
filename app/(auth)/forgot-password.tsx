@@ -5,9 +5,13 @@ import { supabase } from "../../lib/supabase";
 
 const RESET_SUCCESS_MESSAGE = "If an account exists for that email, a reset link has been sent.";
 const RESET_FAILURE_MESSAGE = "We couldn't send the reset email. Check your connection and try again.";
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function getResetRedirectUrl() {
   if (Platform.OS === "web" && typeof window !== "undefined") {
+    if (window.location.hostname === "tracksidecoach.com" || window.location.hostname === "www.tracksidecoach.com") {
+      return "https://www.tracksidecoach.com/update-password";
+    }
     return `${window.location.origin}/update-password`;
   }
 
@@ -23,11 +27,16 @@ export default function ForgotPassword() {
   const [message, setMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const canSubmit = useMemo(() => email.trim().length > 3 && !busy, [email, busy]);
+  const canSubmit = useMemo(() => email.trim().length > 0 && !busy, [email, busy]);
 
   async function sendResetLink() {
     const normalizedEmail = email.trim();
     if (!normalizedEmail) return;
+    if (!EMAIL_PATTERN.test(normalizedEmail)) {
+      setMessage(null);
+      setErrorMessage("Enter a valid email address.");
+      return;
+    }
 
     setBusy(true);
     setMessage(null);
@@ -39,14 +48,14 @@ export default function ForgotPassword() {
       });
 
       if (error) {
-        console.warn("Password reset email failed", error);
+        console.warn("Password reset email failed", { stage: "request", code: error.code ?? "unknown" });
         setErrorMessage(RESET_FAILURE_MESSAGE);
         return Alert.alert("Reset email failed", RESET_FAILURE_MESSAGE);
       }
 
       setMessage(RESET_SUCCESS_MESSAGE);
     } catch (error: any) {
-      console.warn("Password reset email failed", error);
+      console.warn("Password reset email failed", { stage: "request", code: error?.code ?? "unknown" });
       setErrorMessage(RESET_FAILURE_MESSAGE);
       Alert.alert("Reset email failed", RESET_FAILURE_MESSAGE);
     } finally {

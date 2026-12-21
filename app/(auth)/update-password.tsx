@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { supabase } from "../../lib/supabase";
@@ -37,10 +37,52 @@ function readResetErrorFromUrl() {
   );
 }
 
+function readRecoveryTokensFromUrl() {
+  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  if (hash.get("type") !== "recovery") return null;
+  const accessToken = hash.get("access_token");
+  const refreshToken = hash.get("refresh_token");
+  return accessToken && refreshToken ? { access_token: accessToken, refresh_token: refreshToken } : null;
+}
+
+const recoveryAttempts = new Map<string, Promise<void>>();
+
+function establishRecoverySession(key: string, exchange: () => Promise<{ data?: any; error: any }>) {
+  const existing = recoveryAttempts.get(key);
+  if (existing) return existing;
+  const attempt = (async () => {
+    const { data, error } = await exchange();
+    if (error) throw error;
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError || !data?.user || !sessionData.session || data.user.id !== sessionData.session.user.id) {
+      throw new Error("recovery_session_missing");
+    }
+  })();
+  recoveryAttempts.set(key, attempt);
+  return attempt;
+}
+
+function recoveryErrorMessage(stage: string, error: any) {
+  const code = String(error?.code ?? "");
+  console.warn("Password recovery failed", { stage, code: code || "unknown" });
+  if (code === "otp_expired" || code === "otp_disabled") return "This reset link has expired or was already used. Request a new link.";
+  if (stage === "code") return "Could not verify this reset link. If it was opened in another browser, request a new link.";
+  if (stage === "token_hash" || stage === "hash") return "This reset link is invalid or expired. Request a new link.";
+  return "Could not establish a recovery session. Request a new link.";
+}
+
 export default function UpdatePassword() {
   const router = useRouter();
   const params = useLocalSearchParams<{ code?: string | string[] }>();
+  const recoveryCredentialsRef = useRef<{
+    code: string | null;
+    tokenHash: string | null;
+    tokenType: string | null;
+    recoveryTokens: ReturnType<typeof readRecoveryTokensFromUrl>;
+  } | null>(null);
   const [ready, setReady] = useState(false);
+  const [checking, setChecking] = useState(true);
   const [busy, setBusy] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -48,7 +90,7 @@ export default function UpdatePassword() {
   const [message, setMessage] = useState<string | null>(null);
 
   const canSubmit = useMemo(
-    () => ready && !busy && newPassword.length >= 6 && confirmPassword.length >= 6,
+    () => ready && !busy && newPassword.length >= 6 && newPassword === confirmPassword,
     [ready, busy, newPassword, confirmPassword]
   );
 
@@ -57,36 +99,55 @@ export default function UpdatePassword() {
 
     async function prepareRecoverySession() {
       setReady(false);
+      setChecking(true);
       setErrorMessage(null);
 
       const urlError = readResetErrorFromUrl();
       if (urlError) {
         if (!cancelled) {
-          setErrorMessage(urlError);
+          setErrorMessage("The reset link was rejected or expired. Request a new link.");
           setReady(false);
+          setChecking(false);
         }
         return;
       }
 
+      let stage = "missing";
       try {
-        const code = readResetCodeFromUrl(params.code);
+        if (!recoveryCredentialsRef.current) {
+          const search = Platform.OS === "web" && typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+          recoveryCredentialsRef.current = {
+            code: readResetCodeFromUrl(params.code),
+            tokenHash: search?.get("token_hash") ?? null,
+            tokenType: search?.get("type") ?? null,
+            recoveryTokens: readRecoveryTokensFromUrl(),
+          };
+        }
+        const { code, tokenHash, tokenType, recoveryTokens } = recoveryCredentialsRef.current;
         if (code) {
-          const { error } = await supabase.auth.exchangeCodeForSession(code);
-          if (error) throw error;
+          stage = "code";
+          await establishRecoverySession(`code:${code}`, () => supabase.auth.exchangeCodeForSession(code));
+        } else if (tokenHash && tokenType === "recovery") {
+          stage = "token_hash";
+          await establishRecoverySession(`token_hash:${tokenHash}`, () => supabase.auth.verifyOtp({ token_hash: tokenHash, type: "recovery" }));
+        } else if (recoveryTokens) {
+          stage = "hash";
+          await establishRecoverySession(`hash:${recoveryTokens.access_token}`, () => supabase.auth.setSession(recoveryTokens));
         } else {
-          const { data, error } = await supabase.auth.getSession();
-          if (error) throw error;
-          if (!data.session) {
-            throw new Error("This reset link is missing or expired. Request a new password reset email.");
-          }
+          throw new Error("missing_recovery_credentials");
         }
 
-        if (!cancelled) setReady(true);
+        if (!cancelled) {
+          if (Platform.OS === "web" && typeof window !== "undefined") window.history.replaceState(null, "", window.location.pathname);
+          setReady(true);
+        }
       } catch (error: any) {
         if (!cancelled) {
-          setErrorMessage(String(error?.message ?? "Could not open this reset link."));
+          setErrorMessage(stage === "missing" ? "This reset link is missing recovery credentials. Request a new link." : recoveryErrorMessage(stage, error));
           setReady(false);
         }
+      } finally {
+        if (!cancelled) setChecking(false);
       }
     }
 
@@ -132,8 +193,9 @@ export default function UpdatePassword() {
     <View style={{ flex: 1, justifyContent: "center", padding: 24, gap: 12 }}>
       <Text style={{ fontSize: 26, fontWeight: "600" }}>Create New Password</Text>
       <Text style={{ fontSize: 16, opacity: 0.7 }}>
-        Enter a new password for your Training App account.
+        Enter a new password for your Trackside Coach account.
       </Text>
+      {checking ? <Text>Verifying reset link...</Text> : null}
 
       <Text style={{ fontSize: 14, opacity: 0.7 }}>New password</Text>
       <TextInput
@@ -197,6 +259,12 @@ export default function UpdatePassword() {
             {errorMessage}
           </Text>
         </View>
+      ) : null}
+
+      {!ready && !checking ? (
+        <Pressable onPress={() => router.replace("/(auth)/forgot-password")} style={{ padding: 12 }}>
+          <Text style={{ color: "#2563eb", fontWeight: "700" }}>Request a New Reset Link</Text>
+        </Pressable>
       ) : null}
 
       <Pressable
