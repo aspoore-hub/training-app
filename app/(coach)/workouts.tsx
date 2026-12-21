@@ -1310,15 +1310,6 @@ function parseTimeTextToSortableMinutes(value: string): number | null {
   return hoursRaw * 60 + minutesRaw;
 }
 
-function isOffCategoryName(value: string): boolean {
-  const normalized = String(value ?? "").trim().toLowerCase();
-  return normalized === "off" || normalized === "off / rest" || normalized === "rest";
-}
-
-function hasOffCategory(values: string[]): boolean {
-  return (Array.isArray(values) ? values : []).some((value) => isOffCategoryName(value));
-}
-
 function sanitizeAthleteCategories(raw: unknown): string[] {
   return (Array.isArray(raw) ? raw : [])
     .map((c) => String(c ?? "").trim())
@@ -1475,6 +1466,24 @@ function pickBatchSampleRow(rows: TeamWorkoutRow[]): TeamWorkoutRow {
   })[0];
 }
 
+type BatchSortKey = { session: "AM" | "PM"; minutes: number | null };
+
+function compareBatchKeys(a: string, b: string, sortKeys: Record<string, BatchSortKey>): number {
+  const left = sortKeys[a];
+  const right = sortKeys[b];
+  const sessionOrder = (left?.session === "PM" ? 1 : 0) - (right?.session === "PM" ? 1 : 0);
+  if (sessionOrder) return sessionOrder;
+  if ((left?.minutes == null) !== (right?.minutes == null)) return left?.minutes == null ? 1 : -1;
+  if (left?.minutes != null && right?.minutes != null && left.minutes !== right.minutes) {
+    return left.minutes - right.minutes;
+  }
+  return a.localeCompare(b);
+}
+
+function batchSortKeyFromRow(row: TeamWorkoutRow): BatchSortKey {
+  return { session: normalizeSession(row.session), minutes: parseTimeTextToSortableMinutes(String(row.time_text ?? "")) };
+}
+
 async function moveWorkoutToGroup(workoutId: string, newGroupId: string | null) {
   await updateTeamWorkoutById(workoutId, { group_id: newGroupId });
 }
@@ -1544,6 +1553,11 @@ export default function CoachWorkoutsDay() {
   const [loading, setLoading] = useState(true);
   const [currentTeamRole, setCurrentTeamRole] = useState<TeamRole | null>(null);
   const [rowsRaw, setRowsRaw] = useState<TeamWorkoutRow[]>([]);
+  const [batchDisplayOrder, setBatchDisplayOrder] = useState<string[]>([]);
+  const batchSortKeysRef = useRef<Record<string, BatchSortKey>>({});
+  const batchOrderDayRef = useRef<string | null>(null);
+  const activeBatchTimeEditorRef = useRef<string | null>(null);
+  const pendingBatchReorderRef = useRef(false);
   const [rosterNameById, setRosterNameById] = useState<Map<string, string>>(new Map());
   const [rosterOptions, setRosterOptions] = useState<RosterOption[]>([]);
   const activeRosterOptions = useMemo(
@@ -1673,6 +1687,15 @@ export default function CoachWorkoutsDay() {
 
   const markSavedNow = useCallback(() => {
     setLastSavedAtMs(Date.now());
+  }, []);
+
+  const reorderCommittedBatches = useCallback(() => {
+    if (activeBatchTimeEditorRef.current) {
+      pendingBatchReorderRef.current = true;
+      return;
+    }
+    pendingBatchReorderRef.current = false;
+    setBatchDisplayOrder((prev) => [...prev].sort((a, b) => compareBatchKeys(a, b, batchSortKeysRef.current)));
   }, []);
 
   const openFeedbackDetail = useCallback((row: TeamWorkoutRow, athleteName: string) => {
@@ -1921,6 +1944,9 @@ export default function CoachWorkoutsDay() {
       debugWorkouts("[workouts] loadDay:start", { targetDateISO });
       if (!targetDateISO) {
         if (!isLatestRequest()) return false;
+        batchOrderDayRef.current = null;
+        batchSortKeysRef.current = {};
+        setBatchDisplayOrder([]);
         setRowsRaw([]);
         return true;
       }
@@ -1928,6 +1954,9 @@ export default function CoachWorkoutsDay() {
       const teamId = await ensureTeamId();
       if (!teamId) {
         if (!isLatestRequest()) return false;
+        batchOrderDayRef.current = null;
+        batchSortKeysRef.current = {};
+        setBatchDisplayOrder([]);
         setRowsRaw([]);
         return true;
       }
@@ -1988,6 +2017,31 @@ export default function CoachWorkoutsDay() {
         list.push(w);
         grouped.set(key, list);
       });
+
+      const loadedSortKeys: Record<string, BatchSortKey> = {};
+      grouped.forEach((batchRows, key) => {
+        loadedSortKeys[key] = batchSortKeyFromRow(pickBatchSampleRow(batchRows));
+      });
+      const isSameDayRefresh = batchOrderDayRef.current === targetDateISO;
+      batchOrderDayRef.current = targetDateISO;
+      batchSortKeysRef.current = isSameDayRefresh
+        ? Object.fromEntries([...grouped.keys()].map((key) => [key, batchSortKeysRef.current[key] ?? loadedSortKeys[key]]))
+        : loadedSortKeys;
+      setBatchDisplayOrder((prev) => {
+        if (!isSameDayRefresh) return [...grouped.keys()].sort((a, b) => compareBatchKeys(a, b, loadedSortKeys));
+        const retained = prev.filter((key) => grouped.has(key));
+        const added = [...grouped.keys()].filter((key) => !retained.includes(key));
+        const next = [...retained];
+        added.sort((a, b) => compareBatchKeys(a, b, batchSortKeysRef.current)).forEach((key) => {
+          const index = next.findIndex((existing) => compareBatchKeys(key, existing, batchSortKeysRef.current) < 0);
+          next.splice(index < 0 ? next.length : index, 0, key);
+        });
+        return next;
+      });
+      if (!isSameDayRefresh) {
+        activeBatchTimeEditorRef.current = null;
+        pendingBatchReorderRef.current = false;
+      }
 
       grouped.forEach((rows, key) => {
         const sample = pickBatchSampleRow(rows);
@@ -2913,64 +2967,37 @@ export default function CoachWorkoutsDay() {
       };
     });
 
-    const indexedRows = rows.map((row, index) => ({ row, index }));
-    indexedRows.sort((left, right) => {
-      const leftDraft = batchDrafts[left.row.key];
-      const rightDraft = batchDrafts[right.row.key];
-      const leftCategoryValues = [
-        ...(Array.isArray(leftDraft?.categories) ? leftDraft.categories : []),
-        ...(Array.isArray(left.row.sample.categories) ? left.row.sample.categories : []),
-        String(leftDraft?.primary_category ?? "").trim(),
-        String(left.row.sample.primary_category ?? "").trim(),
-      ]
-        .map((value) => String(value ?? "").trim())
-        .filter(Boolean);
-      const rightCategoryValues = [
-        ...(Array.isArray(rightDraft?.categories) ? rightDraft.categories : []),
-        ...(Array.isArray(right.row.sample.categories) ? right.row.sample.categories : []),
-        String(rightDraft?.primary_category ?? "").trim(),
-        String(right.row.sample.primary_category ?? "").trim(),
-      ]
-        .map((value) => String(value ?? "").trim())
-        .filter(Boolean);
-      const leftIsOff = hasOffCategory(leftCategoryValues);
-      const rightIsOff = hasOffCategory(rightCategoryValues);
-      if (leftIsOff !== rightIsOff) return leftIsOff ? 1 : -1;
-
-      const leftSession = normalizeSession(
-        String(leftDraft?.session ?? left.row.sample.session ?? "")
-      );
-      const rightSession = normalizeSession(
-        String(rightDraft?.session ?? right.row.sample.session ?? "")
-      );
-      const leftSessionRank = leftSession === "AM" ? 0 : 1;
-      const rightSessionRank = rightSession === "AM" ? 0 : 1;
-      if (leftSessionRank !== rightSessionRank) return leftSessionRank - rightSessionRank;
-
-      const leftTimeText = String(leftDraft?.time_text ?? left.row.sample.time_text ?? "").trim();
-      const rightTimeText = String(rightDraft?.time_text ?? right.row.sample.time_text ?? "").trim();
-      const leftMinutes = parseTimeTextToSortableMinutes(leftTimeText);
-      const rightMinutes = parseTimeTextToSortableMinutes(rightTimeText);
-      const leftHasUsableTime = leftMinutes != null;
-      const rightHasUsableTime = rightMinutes != null;
-
-      if (leftHasUsableTime !== rightHasUsableTime) return leftHasUsableTime ? -1 : 1;
-      if (leftHasUsableTime && rightHasUsableTime && leftMinutes !== rightMinutes) {
-        return (leftMinutes as number) - (rightMinutes as number);
-      }
-
-      return left.index - right.index;
-    });
-    const sortedRows = indexedRows.map((entry) => entry.row);
-
     groupedAthletesCacheRef.current = nextCache;
-    return sortedRows;
+    return rows;
   }, [batchDrafts, groupOrderByBatch, pendingRemovedAthleteKeys, rowsRaw, rosterNameById]);
 
+  useEffect(() => {
+    const present = new Set(worksheetBatches.map((batch) => batch.key));
+    worksheetBatches.forEach((batch) => {
+      if (!batchSortKeysRef.current[batch.key]) batchSortKeysRef.current[batch.key] = batchSortKeyFromRow(batch.sample);
+    });
+    setBatchDisplayOrder((prev) => {
+      const retained = prev.filter((key) => present.has(key));
+      const added = worksheetBatches.map((batch) => batch.key).filter((key) => !retained.includes(key));
+      if (added.length === 0 && retained.length === prev.length) return prev;
+      const next = [...retained];
+      added.sort((a, b) => compareBatchKeys(a, b, batchSortKeysRef.current)).forEach((key) => {
+        const index = next.findIndex((existing) => compareBatchKeys(key, existing, batchSortKeysRef.current) < 0);
+        next.splice(index < 0 ? next.length : index, 0, key);
+      });
+      return next;
+    });
+  }, [worksheetBatches]);
+
   const worksheetBatchesForDisplay = useMemo<WorksheetBatchRow[]>(() => {
-    if (!hasActiveDisplayFilters) return worksheetBatches;
+    const order = new Map(batchDisplayOrder.map((key, index) => [key, index]));
+    const orderedBatches = [...worksheetBatches].sort((a, b) =>
+      (order.get(a.key) ?? Number.POSITIVE_INFINITY) - (order.get(b.key) ?? Number.POSITIVE_INFINITY) ||
+      compareBatchKeys(a.key, b.key, batchSortKeysRef.current)
+    );
+    if (!hasActiveDisplayFilters) return orderedBatches;
     const visibleWorkoutIds = new Set(filteredRowsRaw.map((row) => String(row.id ?? "")));
-    return worksheetBatches
+    return orderedBatches
       .map((batch) => {
         const workouts = batch.workouts.filter((row) => visibleWorkoutIds.has(String(row.id ?? "")));
         if (workouts.length === 0) return null;
@@ -2992,7 +3019,7 @@ export default function CoachWorkoutsDay() {
         };
       })
       .filter((batch): batch is WorksheetBatchRow => !!batch);
-  }, [filteredRowsRaw, hasActiveDisplayFilters, worksheetBatches]);
+  }, [batchDisplayOrder, filteredRowsRaw, hasActiveDisplayFilters, worksheetBatches]);
 
   const getCachedGroupAthleteSlices = useCallback(
     (groupKey: string, groupWorkoutIds: string[]): GroupAthletePropSlices => {
@@ -3252,6 +3279,16 @@ export default function CoachWorkoutsDay() {
         }
 
         batchDirtyFieldsRef.current = { ...batchDirtyFieldsRef.current, [batchKey]: {} };
+        if (!isUnmountingRef.current && (dirtyKeys.includes("time_text") || dirtyKeys.includes("session"))) {
+          batchSortKeysRef.current = {
+            ...batchSortKeysRef.current,
+            [batchKey]: {
+              session: normalizeSession(draft.session),
+              minutes: parseTimeTextToSortableMinutes(draft.time_text),
+            },
+          };
+          reorderCommittedBatches();
+        }
         const nextDateISO = String(draft.date_iso ?? "").trim();
         if (isDateMove && isISODateOnly(nextDateISO)) {
           batchDateMoveInFlightRef.current = {
@@ -3326,7 +3363,7 @@ export default function CoachWorkoutsDay() {
         }
       }
     },
-    [dayISO, markSavedNow, router]
+    [dayISO, markSavedNow, reorderCommittedBatches, router]
   );
 
   const scheduleBatchSave = useCallback(
@@ -4137,25 +4174,34 @@ export default function CoachWorkoutsDay() {
         ? ((globalThis as any)?.crypto?.randomUUID?.() ?? `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
         : null;
 
-      const payload = row.workouts.map((w) => ({
-        team_id: teamId,
-        athlete_profile_id: w.athlete_profile_id,
-        created_by: w.created_by,
-        date_iso: dayISO,
-        session: w.session,
-        location: w.location,
-        time_text: w.time_text,
-        title: w.title,
-        details: w.details,
-        primary_category: w.primary_category,
-        categories: w.categories,
-        batch_id: newBatchId,
-        group_id: row.batchId ? w.group_id : null,
-        pre_routine_ids: w.pre_routine_ids,
-        post_routine_ids: w.post_routine_ids,
-        planned_distance: w.planned_distance,
-        planned_distance_unit: w.planned_distance_unit,
-      }));
+      const latestRowsById = new Map(rowsRaw.map((workout) => [String(workout.id), workout] as const));
+      const pendingBatchTime = batchDirtyFieldsRef.current[row.key]?.time_text
+        ? batchDraftsRef.current[row.key]?.time_text
+        : undefined;
+      const payload = row.workouts.map((w) => {
+        const current = latestRowsById.get(String(w.id)) ?? w;
+        return {
+          team_id: teamId,
+          athlete_profile_id: current.athlete_profile_id,
+          created_by: current.created_by,
+          date_iso: dayISO,
+          session: current.session,
+          location: current.location,
+          time_text: pendingBatchTime !== undefined
+            ? pendingBatchTime
+            : athleteDraftsRef.current[String(w.id)]?.time_text ?? current.time_text,
+          title: current.title,
+          details: current.details,
+          primary_category: current.primary_category,
+          categories: current.categories,
+          batch_id: newBatchId,
+          group_id: row.batchId ? current.group_id : null,
+          pre_routine_ids: current.pre_routine_ids,
+          post_routine_ids: current.post_routine_ids,
+          planned_distance: current.planned_distance,
+          planned_distance_unit: current.planned_distance_unit,
+        };
+      });
 
       let sourceBatchHeaderNotes: string | null = null;
       if (row.batchId) {
@@ -5446,8 +5492,15 @@ export default function CoachWorkoutsDay() {
                             batchHeaderInputRefs.current[`${batchRow.key}:time`] = el;
                           }}
                           webProps={{
-                            onFocus: () => activateBatchHeaderField(batchRow.key, "time"),
-                            onBlur: () => scheduleBatchHeaderDeactivate(),
+                            onFocus: () => {
+                              activeBatchTimeEditorRef.current = batchRow.key;
+                              activateBatchHeaderField(batchRow.key, "time");
+                            },
+                            onBlur: () => {
+                              if (activeBatchTimeEditorRef.current === batchRow.key) activeBatchTimeEditorRef.current = null;
+                              scheduleBatchHeaderDeactivate();
+                              if (pendingBatchReorderRef.current) setTimeout(reorderCommittedBatches, 0);
+                            },
                             onKeyDown: (e: any) => handleBatchHeaderKeyDown(batchRow.key, "time", e),
                           }}
                           style={{ fontSize: 12, fontWeight: "700", color: "#111827", paddingVertical: 3 }}
