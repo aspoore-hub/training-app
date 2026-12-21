@@ -68,7 +68,7 @@ function debugWorkouts(...args: unknown[]) {
   if (DEBUG_WORKOUTS) console.log(...args);
 }
 
-function BatchCategoryMenu({ anchor, onClose, children }: { anchor: HTMLElement | null; onClose: () => void; children: ReactNode }) {
+function BatchSheetPickerMenu({ anchor, nativeRight, onClose, children }: { anchor: HTMLElement | null; nativeRight: number; onClose: () => void; children: ReactNode }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -117,7 +117,7 @@ function BatchCategoryMenu({ anchor, onClose, children }: { anchor: HTMLElement 
   }, [anchor]);
 
   if (Platform.OS !== "web") {
-    return <View style={{ position: "absolute", top: 34, left: 0, right: 58, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, overflow: "hidden", backgroundColor: "#fff", zIndex: 80, ...(Platform.OS === "android" ? { elevation: 7 } : null) }}>{children}</View>;
+    return <View style={{ position: "absolute", top: 34, left: 0, right: nativeRight, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, overflow: "hidden", backgroundColor: "#fff", zIndex: 80, ...(Platform.OS === "android" ? { elevation: 7 } : null) }}>{children}</View>;
   }
   if (!placement) return null;
   return createPortal(
@@ -1634,7 +1634,7 @@ export default function CoachWorkoutsDay() {
   const readOnlyTraining = currentTeamRoleLoaded ? !canEditTraining(currentTeamRole) : false;
   const justMovedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const batchHeaderInputRefs = useRef<Record<string, any>>({});
-  const batchCategoryTriggerRefs = useRef<Record<string, HTMLElement | null>>({});
+  const batchPickerTriggerRefs = useRef<Record<string, HTMLElement | null>>({});
   const batchHeaderRegionRefs = useRef<Record<string, any>>({});
   const batchHeaderRootRef = useRef<any>(null);
   const headerBlurTimerRef = useRef<any>(null);
@@ -5677,7 +5677,7 @@ export default function CoachWorkoutsDay() {
                                 <View key={`cat-slot-${batchRow.key}-${slotIndex}`} style={{ flexDirection: "row", alignItems: "center", gap: 6, position: "relative", zIndex: openBatchPicker?.batchKey === batchRow.key && openBatchPicker.field === "category" && openBatchPicker.slotIndex === slotIndex ? 70 : 1 }}>
                                   <Pressable
                                     ref={(el) => {
-                                      batchCategoryTriggerRefs.current[`${batchRow.key}:${slotIndex}`] = el as any;
+                                      batchPickerTriggerRefs.current[`${batchRow.key}:category:${slotIndex}`] = el as any;
                                       if (slotIndex === 0) batchHeaderInputRefs.current[`${batchRow.key}:category`] = el;
                                     }}
                                     onPress={() => {
@@ -5731,8 +5731,9 @@ export default function CoachWorkoutsDay() {
                                   {openBatchPicker?.batchKey === batchRow.key &&
                                   openBatchPicker.field === "category" &&
                                   openBatchPicker.slotIndex === slotIndex ? (
-                                    <BatchCategoryMenu
-                                      anchor={batchCategoryTriggerRefs.current[`${batchRow.key}:${slotIndex}`]}
+                                    <BatchSheetPickerMenu
+                                      anchor={batchPickerTriggerRefs.current[`${batchRow.key}:category:${slotIndex}`]}
+                                      nativeRight={58}
                                       onClose={() => setOpenBatchPicker(null)}
                                     >
                                       <TextInput
@@ -5770,7 +5771,7 @@ export default function CoachWorkoutsDay() {
                                           </Pressable>
                                         ))}
                                       </ScrollView>
-                                    </BatchCategoryMenu>
+                                    </BatchSheetPickerMenu>
                                   ) : null}
                                 </View>
                               ))}
@@ -5786,6 +5787,7 @@ export default function CoachWorkoutsDay() {
                                   <View key={`pre-slot-${batchRow.key}-${slotIndex}`} style={{ flexDirection: "row", alignItems: "center", gap: 6, position: "relative", zIndex: openBatchPicker?.batchKey === batchRow.key && openBatchPicker.field === "pre" && openBatchPicker.slotIndex === slotIndex ? 70 : 1 }}>
                                     <Pressable
                                       ref={(el) => {
+                                        batchPickerTriggerRefs.current[`${batchRow.key}:pre:${slotIndex}`] = el as any;
                                         if (slotIndex === 0) batchHeaderInputRefs.current[`${batchRow.key}:pre`] = el;
                                       }}
                                       onPress={() => {
@@ -5849,9 +5851,13 @@ export default function CoachWorkoutsDay() {
                                     {openBatchPicker?.batchKey === batchRow.key &&
                                     openBatchPicker.field === "pre" &&
                                     openBatchPicker.slotIndex === slotIndex ? (
-                                      <View style={{ position: "absolute", top: 34, left: 0, right: 110, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, overflow: "hidden", backgroundColor: "#fff", zIndex: 80, ...(Platform.OS === "android" ? { elevation: 7 } : null) }}>
+                                      <BatchSheetPickerMenu
+                                        anchor={batchPickerTriggerRefs.current[`${batchRow.key}:pre:${slotIndex}`]}
+                                        nativeRight={110}
+                                        onClose={() => setOpenBatchPicker(null)}
+                                      >
 	                                        <TextInput value={batchPickerQuery} onChangeText={setBatchPickerQuery} placeholder="Search..." style={{ borderBottomWidth: 1, borderBottomColor: "#edf2f7", paddingHorizontal: 8, paddingVertical: 6, fontSize: 12, fontWeight: "700" }} />
-	                                        <ScrollView style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled">
+	                                        <ScrollView style={{ maxHeight: 180, flexShrink: 1 }} keyboardShouldPersistTaps="handled">
 	                                          <Pressable
 	                                            key={`pre-opt-${batchRow.key}-none`}
 	                                            onPress={() => {
@@ -5882,7 +5888,7 @@ export default function CoachWorkoutsDay() {
                                             </Pressable>
                                           ))}
                                         </ScrollView>
-                                      </View>
+                                      </BatchSheetPickerMenu>
                                     ) : null}
                                   </View>
                                 );
@@ -5899,6 +5905,7 @@ export default function CoachWorkoutsDay() {
                                   <View key={`post-slot-${batchRow.key}-${slotIndex}`} style={{ flexDirection: "row", alignItems: "center", gap: 6, position: "relative", zIndex: openBatchPicker?.batchKey === batchRow.key && openBatchPicker.field === "post" && openBatchPicker.slotIndex === slotIndex ? 70 : 1 }}>
                                     <Pressable
                                       ref={(el) => {
+                                        batchPickerTriggerRefs.current[`${batchRow.key}:post:${slotIndex}`] = el as any;
                                         if (slotIndex === 0) batchHeaderInputRefs.current[`${batchRow.key}:post`] = el;
                                       }}
                                       onPress={() => {
@@ -5962,9 +5969,13 @@ export default function CoachWorkoutsDay() {
                                     {openBatchPicker?.batchKey === batchRow.key &&
                                     openBatchPicker.field === "post" &&
                                     openBatchPicker.slotIndex === slotIndex ? (
-                                      <View style={{ position: "absolute", top: 34, left: 0, right: 110, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, overflow: "hidden", backgroundColor: "#fff", zIndex: 80, ...(Platform.OS === "android" ? { elevation: 7 } : null) }}>
+                                      <BatchSheetPickerMenu
+                                        anchor={batchPickerTriggerRefs.current[`${batchRow.key}:post:${slotIndex}`]}
+                                        nativeRight={110}
+                                        onClose={() => setOpenBatchPicker(null)}
+                                      >
 	                                        <TextInput value={batchPickerQuery} onChangeText={setBatchPickerQuery} placeholder="Search..." style={{ borderBottomWidth: 1, borderBottomColor: "#edf2f7", paddingHorizontal: 8, paddingVertical: 6, fontSize: 12, fontWeight: "700" }} />
-	                                        <ScrollView style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled">
+	                                        <ScrollView style={{ maxHeight: 180, flexShrink: 1 }} keyboardShouldPersistTaps="handled">
 	                                          <Pressable
 	                                            key={`post-opt-${batchRow.key}-none`}
 	                                            onPress={() => {
@@ -5995,7 +6006,7 @@ export default function CoachWorkoutsDay() {
                                             </Pressable>
                                           ))}
                                         </ScrollView>
-                                      </View>
+                                      </BatchSheetPickerMenu>
                                     ) : null}
                                   </View>
                                 );
