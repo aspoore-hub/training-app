@@ -1,5 +1,5 @@
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
-import { memo, useEffect, useRef } from "react";
+import { memo, useLayoutEffect, useRef } from "react";
 import type { GridCellBinding } from "./GridTypes";
 
 type GridCellProps = {
@@ -68,7 +68,7 @@ function GridCellComponent({
   const appliedEditIntentRef = useRef<string>("");
   const isWeb = (Platform as any).OS === "web";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!gridEditing) {
       appliedEditIntentRef.current = "";
       return;
@@ -92,17 +92,18 @@ function GridCellComponent({
       onChangeText?.(nextValue);
     }
 
-    consumeEditIntent?.();
     appliedEditIntentRef.current = signature;
+    consumeEditIntent?.();
 
     const node = ref as any;
     const nextPos = nextValue.length;
 
+    // The selected-cell wrapper is replaced by this input. Focus it in the
+    // same commit so fast typing cannot land on the old wrapper or the page.
+    node?.focus?.();
+
     requestAnimationFrame(() => {
-      if (typeof node?.focus === "function") {
-        node.focus();
-      }
-      if (typeof node?.setSelectionRange === "function") {
+      if (typeof node?.setSelectionRange === "function" && node === inputRef.current) {
         try {
           node.setSelectionRange(nextPos, nextPos);
         } catch {}
@@ -125,7 +126,7 @@ function GridCellComponent({
             (binding?.handlers as any)?.onKeyDown?.(e);
             return;
           }
-          if (key === "Tab" || key === "Escape") {
+          if (key === "Tab" || key === "Escape" || key === "ArrowUp" || key === "ArrowDown") {
             e?.preventDefault?.();
             (binding?.handlers as any)?.onKeyDown?.(e);
           }

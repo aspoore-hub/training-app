@@ -39,6 +39,8 @@ export function useGridEngine<RowId extends string, ColKey extends string>(
     onActivate,
   } = options;
   const refs = useRef<Record<string, any>>({});
+  const focusRequestRef = useRef(0);
+  const editingCellRef = useRef<EditingCell<RowId, ColKey> | null>(null);
   const historyRef = useRef<Array<Array<GridChange<RowId, ColKey>>>>([]);
   const dragSelectingRef = useRef(false);
   const [clipboardText, setClipboardText] = useState("");
@@ -54,6 +56,8 @@ export function useGridEngine<RowId extends string, ColKey extends string>(
   } | null>(null);
 
   const clearEditState = useCallback(() => {
+    editingCellRef.current = null;
+    focusRequestRef.current += 1;
     setEditingCell(null);
     editIntentRef.current = null;
   }, []);
@@ -128,11 +132,13 @@ export function useGridEngine<RowId extends string, ColKey extends string>(
 
   const focusCellDeferred = useCallback(
     (rowId: RowId, colKey: ColKey, allowRetry = true) => {
+      const request = ++focusRequestRef.current;
       const rowIndex = rowIndexById.get(rowId) ?? 0;
       const colIndex = colIndexByKey.get(colKey) ?? 0;
       setActive({ rowIndex, colIndex });
       setTimeout(() => {
         requestAnimationFrame(() => {
+          if (request !== focusRequestRef.current) return;
           const ref = refs.current[makeCellId(rowId, colKey)];
           if (typeof ref?.focus === "function") {
             ref.focus();
@@ -140,9 +146,12 @@ export function useGridEngine<RowId extends string, ColKey extends string>(
           }
           if (allowRetry) {
             setTimeout(() => {
+              if (request !== focusRequestRef.current) return;
               const retryRef = refs.current[makeCellId(rowId, colKey)];
               if (typeof retryRef?.focus === "function") {
-                requestAnimationFrame(() => retryRef.focus());
+                requestAnimationFrame(() => {
+                  if (request === focusRequestRef.current) retryRef.focus();
+                });
               }
             }, 0);
           }
@@ -371,11 +380,13 @@ export function useGridEngine<RowId extends string, ColKey extends string>(
       const colIndex = colIndexByKey.get(colKey);
       if (rowIndex == null || colIndex == null) return;
       const originalValue = String(getValue(rowId, colKey) ?? "");
-      setEditingCell({
+      const nextEditingCell = {
         rowId,
         colKey,
         originalValue,
-      });
+      };
+      editingCellRef.current = nextEditingCell;
+      setEditingCell(nextEditingCell);
       editIntentRef.current = { rowId, colKey, mode, text };
       setActive({ rowIndex, colIndex });
       setAnchor({ rowIndex, colIndex });
@@ -756,7 +767,8 @@ export function useGridEngine<RowId extends string, ColKey extends string>(
 
       const onBlur = () => {
         if (!(enabled && Platform.OS === "web")) return;
-        if (!isEditingCell(rowId, colKey)) return;
+        const current = editingCellRef.current;
+        if (current?.rowId !== rowId || current?.colKey !== colKey) return;
         // Blur should always end edit mode so stale "editing" state does not persist.
         stopEditing();
       };
