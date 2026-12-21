@@ -4313,6 +4313,25 @@ export default function CoachWorkoutsDay() {
     applyCategoriesToWorkoutIds(workoutIds, []);
   };
 
+  const categoriesForNewGroupAthlete = (rows: TeamWorkoutRow[], groupId: string | null, fallback: BatchDraft) => {
+    const matchingRows = rows.filter((row) => (String(row.group_id ?? "").trim() || null) === groupId);
+    const groupRows = (matchingRows.length > 0 ? matchingRows : rows.filter((row) => !String(row.group_id ?? "").trim()))
+      .sort((a, b) => parseCreatedAtMs(a.created_at) - parseCreatedAtMs(b.created_at) || String(a.id).localeCompare(String(b.id)));
+    if (groupRows.length === 0) {
+      const categories = normalizeCategoryArrayForGrid(fallback.categories);
+      return { categories, primary: categories[0] ?? null };
+    }
+    // Match the group selector's ordered union, with a stable source-row order.
+    const categories = normalizeCategoryArrayForGrid(groupRows.flatMap((row) => {
+      const draft = athleteDraftsRef.current[String(row.id)];
+      if (draft) return draft.categories.length > 0 ? draft.categories : [draft.primary_category].filter(Boolean);
+      return Array.isArray(row.categories) && row.categories.length > 0
+        ? row.categories
+        : [String(row.primary_category ?? "")].filter(Boolean);
+    }));
+    return { categories, primary: categories[0] ?? null };
+  };
+
   const getSharedGroupFieldValue = useCallback(
     (rows: TeamWorkoutRow[], field: "location" | "time_text"): string | null => {
       if (!Array.isArray(rows) || rows.length === 0) return "";
@@ -4639,6 +4658,7 @@ export default function CoachWorkoutsDay() {
 
       let targetGroupId = batchRow.groupedAthletes.find((g) => !!g.groupId)?.groupId ?? null;
       if (!targetGroupId) targetGroupId = makeNewGroupId();
+      const inheritedCategories = categoriesForNewGroupAthlete(batchRow.workouts, targetGroupId, batchDraft);
 
       const payload = {
         team_id: teamId,
@@ -4650,10 +4670,8 @@ export default function CoachWorkoutsDay() {
         time_text: String(batchDraft.time_text ?? "").trim() || null,
         title: String(batchDraft.title ?? "").trim() || "Workout",
         details: null,
-        primary_category: String(batchDraft.primary_category ?? "").trim() || null,
-        categories: (Array.isArray(batchDraft.categories) ? batchDraft.categories : [])
-          .map((c) => String(c ?? "").trim())
-          .filter((c) => !!c && c.toLowerCase() !== "other"),
+        primary_category: inheritedCategories.primary,
+        categories: inheritedCategories.categories,
         batch_id: batchRow.batchId,
         group_id: targetGroupId,
         pre_routine_ids: sample.pre_routine_ids ?? null,
@@ -4747,6 +4765,7 @@ export default function CoachWorkoutsDay() {
         let targetGroupId = currentBatchRows.find((row) => !!String(row.group_id ?? "").trim())?.group_id ?? null;
         if (!targetGroupId) targetGroupId = batchRow.groupedAthletes.find((g) => !!g.groupId)?.groupId ?? null;
         if (!targetGroupId) targetGroupId = makeNewGroupId();
+        const inheritedCategories = categoriesForNewGroupAthlete(currentBatchRows, targetGroupId, batchDraft);
 
         const nextBatchRows: TeamWorkoutRow[] = targetAthleteIds
           .map((rawAthleteId) => String(rawAthleteId ?? "").trim())
@@ -4765,10 +4784,8 @@ export default function CoachWorkoutsDay() {
               time_text: String(batchDraft.time_text ?? "").trim() || null,
               title: String(batchDraft.title ?? "").trim() || "Workout",
               details: null,
-              primary_category: String(batchDraft.primary_category ?? "").trim() || null,
-              categories: (Array.isArray(batchDraft.categories) ? batchDraft.categories : [])
-                .map((c) => String(c ?? "").trim())
-                .filter((c) => !!c && c.toLowerCase() !== "other"),
+              primary_category: inheritedCategories.primary,
+              categories: inheritedCategories.categories,
               batch_id: batchId,
               group_id: targetGroupId,
               created_at: nowIso,
@@ -4826,6 +4843,7 @@ export default function CoachWorkoutsDay() {
       let targetGroupId = previousBatchRows.find((row) => !!String(row.group_id ?? "").trim())?.group_id ?? null;
       if (!targetGroupId) targetGroupId = batchRow.groupedAthletes.find((g) => !!g.groupId)?.groupId ?? null;
       if (!targetGroupId) targetGroupId = makeNewGroupId();
+      const inheritedCategories = categoriesForNewGroupAthlete(previousBatchRows, targetGroupId, batchDraft);
 
       if (toAdd.length > 0) {
         const payload = toAdd.map((athleteId) => ({
@@ -4838,10 +4856,8 @@ export default function CoachWorkoutsDay() {
           time_text: String(batchDraft.time_text ?? "").trim() || null,
           title: String(batchDraft.title ?? "").trim() || "Workout",
           details: null,
-          primary_category: String(batchDraft.primary_category ?? "").trim() || null,
-          categories: (Array.isArray(batchDraft.categories) ? batchDraft.categories : [])
-            .map((c) => String(c ?? "").trim())
-            .filter((c) => !!c && c.toLowerCase() !== "other"),
+          primary_category: inheritedCategories.primary,
+          categories: inheritedCategories.categories,
           batch_id: batchId,
           group_id: targetGroupId,
           pre_routine_ids: sample.pre_routine_ids ?? null,
