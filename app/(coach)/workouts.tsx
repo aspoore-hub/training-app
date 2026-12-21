@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type SetStateAction } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
+import { createPortal } from "react-dom";
 import { Alert, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -65,6 +66,68 @@ type SaveStatus = "idle" | "saving" | "saved" | "error";
 const DEBUG_WORKOUTS = false;
 function debugWorkouts(...args: unknown[]) {
   if (DEBUG_WORKOUTS) console.log(...args);
+}
+
+function BatchCategoryMenu({ anchor, onClose, children }: { anchor: HTMLElement | null; onClose: () => void; children: ReactNode }) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [placement, setPlacement] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || !anchor) return;
+    const updatePlacement = () => {
+      const rect = anchor.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+        onCloseRef.current();
+        return;
+      }
+      const gap = 2;
+      const edge = 8;
+      const below = window.innerHeight - rect.bottom - edge - gap;
+      const above = rect.top - edge - gap;
+      const opensAbove = below < 220 && above > below;
+      const maxHeight = Math.max(60, Math.min(220, opensAbove ? above : below));
+      const width = Math.min(Math.max(170, rect.width), window.innerWidth - edge * 2);
+      setPlacement({
+        top: opensAbove ? Math.max(edge, rect.top - maxHeight - gap) : Math.min(window.innerHeight - edge, rect.bottom + gap),
+        left: Math.max(edge, Math.min(rect.left, window.innerWidth - width - edge)),
+        width,
+        maxHeight,
+      });
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!anchor.contains(target) && !menuRef.current?.contains(target)) onCloseRef.current();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current();
+    };
+    updatePlacement();
+    window.addEventListener("scroll", updatePlacement, true);
+    window.addEventListener("resize", updatePlacement);
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("scroll", updatePlacement, true);
+      window.removeEventListener("resize", updatePlacement);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [anchor]);
+
+  if (Platform.OS !== "web") {
+    return <View style={{ position: "absolute", top: 34, left: 0, right: 58, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, overflow: "hidden", backgroundColor: "#fff", zIndex: 80, ...(Platform.OS === "android" ? { elevation: 7 } : null) }}>{children}</View>;
+  }
+  if (!placement) return null;
+  return createPortal(
+    <div ref={menuRef} style={{ position: "fixed", top: placement.top, left: placement.left, width: placement.width, maxHeight: placement.maxHeight, zIndex: 100000 }}>
+      <View style={{ borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, overflow: "hidden", backgroundColor: "#fff", maxHeight: placement.maxHeight, boxShadow: "0 8px 24px rgba(15,23,42,0.16)" } as any}>
+        {children}
+      </View>
+    </div>,
+    document.body
+  );
 }
 
 type SaveState = {
@@ -1571,6 +1634,7 @@ export default function CoachWorkoutsDay() {
   const readOnlyTraining = currentTeamRoleLoaded ? !canEditTraining(currentTeamRole) : false;
   const justMovedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const batchHeaderInputRefs = useRef<Record<string, any>>({});
+  const batchCategoryTriggerRefs = useRef<Record<string, HTMLElement | null>>({});
   const batchHeaderRegionRefs = useRef<Record<string, any>>({});
   const batchHeaderRootRef = useRef<any>(null);
   const headerBlurTimerRef = useRef<any>(null);
@@ -5613,6 +5677,7 @@ export default function CoachWorkoutsDay() {
                                 <View key={`cat-slot-${batchRow.key}-${slotIndex}`} style={{ flexDirection: "row", alignItems: "center", gap: 6, position: "relative", zIndex: openBatchPicker?.batchKey === batchRow.key && openBatchPicker.field === "category" && openBatchPicker.slotIndex === slotIndex ? 70 : 1 }}>
                                   <Pressable
                                     ref={(el) => {
+                                      batchCategoryTriggerRefs.current[`${batchRow.key}:${slotIndex}`] = el as any;
                                       if (slotIndex === 0) batchHeaderInputRefs.current[`${batchRow.key}:category`] = el;
                                     }}
                                     onPress={() => {
@@ -5666,14 +5731,17 @@ export default function CoachWorkoutsDay() {
                                   {openBatchPicker?.batchKey === batchRow.key &&
                                   openBatchPicker.field === "category" &&
                                   openBatchPicker.slotIndex === slotIndex ? (
-                                    <View style={{ position: "absolute", top: 34, left: 0, right: 58, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, overflow: "hidden", backgroundColor: "#fff", zIndex: 80, ...(Platform.OS === "android" ? { elevation: 7 } : null) }}>
+                                    <BatchCategoryMenu
+                                      anchor={batchCategoryTriggerRefs.current[`${batchRow.key}:${slotIndex}`]}
+                                      onClose={() => setOpenBatchPicker(null)}
+                                    >
                                       <TextInput
                                         value={batchPickerQuery}
                                         onChangeText={setBatchPickerQuery}
                                         placeholder="Search..."
                                         style={{ borderBottomWidth: 1, borderBottomColor: "#edf2f7", paddingHorizontal: 8, paddingVertical: 6, fontSize: 12, fontWeight: "700" }}
                                       />
-                                      <ScrollView style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled">
+                                      <ScrollView style={{ maxHeight: 180, flexShrink: 1 }} keyboardShouldPersistTaps="handled">
                                         {categoryOptions.map((name) => (
                                           <Pressable
                                             key={`cat-opt-${batchRow.key}-${name}`}
@@ -5702,7 +5770,7 @@ export default function CoachWorkoutsDay() {
                                           </Pressable>
                                         ))}
                                       </ScrollView>
-                                    </View>
+                                    </BatchCategoryMenu>
                                   ) : null}
                                 </View>
                               ))}
