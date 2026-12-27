@@ -12,6 +12,7 @@ type GridCellProps = {
   editable?: boolean;
   gridEditing?: boolean;
   editIntent?: { mode: "replace" | "append" | "preserve"; text?: string } | null;
+  preserveCaretOnEdit?: boolean;
   onEnterEditMode?: () => void;
   consumeEditIntent?: () => void;
   [key: string]: any;
@@ -60,6 +61,7 @@ function GridCellComponent({
   editable = true,
   gridEditing,
   editIntent,
+  preserveCaretOnEdit = false,
   onEnterEditMode,
   consumeEditIntent,
   ...rest
@@ -102,14 +104,16 @@ function GridCellComponent({
     // same commit so fast typing cannot land on the old wrapper or the page.
     node?.focus?.();
 
-    requestAnimationFrame(() => {
-      if (typeof node?.setSelectionRange === "function" && node === inputRef.current) {
-        try {
-          node.setSelectionRange(nextPos, nextPos);
-        } catch {}
-      }
-    });
-  }, [binding?.cellId, consumeEditIntent, editIntent, gridEditing, onChangeText, value]);
+    if (editIntent.mode !== "preserve" || !preserveCaretOnEdit) {
+      requestAnimationFrame(() => {
+        if (typeof node?.setSelectionRange === "function" && node === inputRef.current) {
+          try {
+            node.setSelectionRange(nextPos, nextPos);
+          } catch {}
+        }
+      });
+    }
+  }, [binding?.cellId, consumeEditIntent, editIntent, gridEditing, onChangeText, preserveCaretOnEdit, value]);
 
   const displayValue = String(value ?? "");
   const resolvedStyle = style ?? {};
@@ -150,6 +154,18 @@ function GridCellComponent({
             }
           : null)}
         {...(binding?.handlers as any)}
+        {...(isWeb && preserveCaretOnEdit
+          ? {
+              // Only the mounted editor should end editing on blur.
+              onBlur: undefined,
+              onMouseDown: (e: any) => {
+                // The second press replaces this wrapper with an input. Keep
+                // the browser from focusing the disappearing wrapper afterward.
+                if (editable && e?.detail >= 2) e.preventDefault?.();
+                (binding?.handlers as any)?.onMouseDown?.(e);
+              },
+            }
+          : null)}
         onPress={() => {
           if (!isWeb && editable) {
             onEnterEditMode?.();

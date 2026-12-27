@@ -1093,6 +1093,7 @@ const GroupAthleteRows = memo(function GroupAthleteRows({
                 style={{ fontSize: 12, fontWeight: "600", color: "#334155", paddingVertical: 3 }}
                 placeholder="Notes"
                 numberOfLines={2}
+                preserveCaretOnEdit
                 gridEditing={groupGrid.isEditingCell(workoutId, "details")}
                 editIntent={
                   groupGrid.editIntentRef.current?.rowId === workoutId &&
